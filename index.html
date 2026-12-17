@@ -234,6 +234,12 @@
             border-radius: 14px; padding: 18px 22px; z-index: 20; display: none;
             min-width: 300px; max-width: 94vw; max-height: 80vh; overflow-y: auto;
         }
+        #shop-close {
+            display: block; margin: 0 auto 12px; background: #ff4444; color: white;
+            border: none; border-radius: 8px; padding: 10px 26px; font-size: 16px;
+            font-weight: bold; cursor: pointer; font-family: inherit;
+        }
+        #shop-close:hover { background: #ff6666; }
         #shop h2 { color: #ffd700; text-align: center; margin-bottom: 4px; font-size: 22px; }
         #shop .sub { color: #999; text-align: center; font-size: 12px; margin-bottom: 14px; }
         #shop .item {
@@ -403,10 +409,11 @@
     <div id="death">💀 Вы погибли!<br><span style="font-size:20px">Возрождение...</span></div>
 
     <div id="shop">
+        <button id="shop-close">✕ Закрыть</button>
         <h2>🏪 МАГАЗИН ОРУЖИЯ</h2>
         <div class="sub">Копи деньги, убивая шарики (500 ₽ за убийство). В руках максимум 2 оружия.</div>
         <div id="shop-items"></div>
-        <div class="close-hint">E или Esc — закрыть · цифры 1–6 — переключение</div>
+        <div class="close-hint">✕ кнопка сверху · E или Esc — закрыть · цифры 1–6 — переключение</div>
     </div>
 
     <div id="scope-overlay"></div>
@@ -683,7 +690,8 @@
                     scene.add(t);
                     enemies.push({
                         mesh: t, hp: 50, maxHp: 50, alive: true,
-                        respawnTimer: 0, dmgCooldown: 0, hitFlash: 0
+                        respawnTimer: 0, dmgCooldown: 0, hitFlash: 0,
+                        stuckT: 0, strafeDir: 1, lastX: pos.x, lastZ: pos.z
                     });
                 }
                 targets = enemies.map(e => e.mesh);
@@ -1300,6 +1308,7 @@
                 if (e.alive) {
                     const pos = spawnEnemyPos();
                     e.mesh.position.set(pos.x, 1.2, pos.z);
+                    e.lastX = pos.x; e.lastZ = pos.z; e.stuckT = 0;
                 }
             });
             deathEl.style.display = 'none';
@@ -1414,6 +1423,9 @@
         const crosshairEl = document.getElementById('crosshair');
         const scoreEl = document.getElementById('score');
         let notifyTimer = null;
+
+        // Кнопка закрытия магазина — работает на телефоне и ПК
+        document.getElementById('shop-close').addEventListener('click', () => closeShop(true));
 
         function notify(text, isBad) {
             notifyEl.textContent = text;
@@ -1830,7 +1842,6 @@
                 (isTouch && locked && !dead && !shopOpen) ? 'block' : 'none';
             if (locked && audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
         }
-
         document.addEventListener('pointerlockchange', () => {
             if (!isTouch) {
                 locked = document.pointerLockElement === renderer.domElement;
@@ -2064,22 +2075,31 @@
             if (e.button === 2) rmbHeld = false;
         });
 
-        // ===== Коллизии =====
+        // ===== Коллизии (с проверкой высоты — теперь двери работают!) =====
+        const PLAYER_H = 1.8; // высота игрока от ног до головы
+
         function collideBoxes() {
             let standingOnBox = false;
             standingBoxRef = null;
+            const feet = playerPos.y - EYE;
+            const headY = feet + PLAYER_H;
             for (const b of boxes) {
-                const feet = playerPos.y - EYE;
                 const insideXZ =
                     playerPos.x + RADIUS > b.min.x && playerPos.x - RADIUS < b.max.x &&
                     playerPos.z + RADIUS > b.min.z && playerPos.z - RADIUS < b.max.z;
                 if (!insideXZ) continue;
+
+                // НЕТ пересечения по высоте — коллизии нет.
+                // Раньше стена НАД дверью блокировала проход и внизу!
+                if (b.min.y >= headY - 0.05) continue;
+                if (b.max.y <= feet + 0.05) continue;
+
                 if (velY <= 0 && feet >= b.max.y - 0.35) {
                     playerPos.y = b.max.y + EYE;
                     velY = 0;
                     standingOnBox = true;
                     standingBoxRef = b;
-                } else if (feet < b.max.y - 0.05) {
+                } else {
                     const dxMin = playerPos.x - b.min.x, dxMax = b.max.x - playerPos.x;
                     const dzMin = playerPos.z - b.min.z, dzMax = b.max.z - playerPos.z;
                     const m = Math.min(dxMin, dxMax, dzMin, dzMax);
@@ -2095,7 +2115,10 @@
         function enemyCollide(e) {
             const R = 0.6;
             for (const b of boxes) {
-                if (b.max.y < 1.0) continue;
+                // бот — шар радиусом 0.6 на высоте 1.2: пропускаем то, что выше головы
+                // или ниже пола (иначе боты застревали на дверных проёмах)
+                if (b.min.y >= 1.9) continue;
+                if (b.max.y <= 0.2) continue;
                 const ex = e.mesh.position.x, ez = e.mesh.position.z;
                 if (ex + R > b.min.x && ex - R < b.max.x &&
                     ez + R > b.min.z && ez - R < b.max.z) {
@@ -2144,7 +2167,6 @@
             if (locked && !dead && gameStarted) {
                 const isRunning = keys['ShiftLeft'] || keys['ShiftRight'] ||
                     (isTouch && Math.hypot(joyVec.x, joyVec.y) > 0.85);
-                const speed = isRunning ? RUN : WALK;
                 const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
                 const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
 
@@ -2152,12 +2174,16 @@
                 let isMoving = false;
 
                 if (isTouch) {
-                    // Джойстик: чем дальше от центра, тем быстрее
+                    // ИСПРАВЛЕННЫЙ джойстик: вперёд — вперёд, вбок — вбок.
+                    // Раньше move умножался на joyVec.x дважды, и при x=0 движение пропадало.
                     const mag = Math.min(1, Math.hypot(joyVec.x, joyVec.y));
                     if (mag > 0.12) {
-                        move.add(forward).multiplyScalar(-joyVec.y);
-                        move.add(right).multiplyScalar(joyVec.x);
-                        move.normalize().multiplyScalar((isRunning ? RUN : WALK) * dt);
+                        move.addScaledVector(forward, -joyVec.y);
+                        move.addScaledVector(right, joyVec.x);
+                        if (move.lengthSq() > 0.000001) move.normalize();
+                        const speedScale = Math.min(1, mag * 1.4); // плавная скорость
+                        const spd = (mag > 0.85 ? RUN : WALK) * speedScale;
+                        move.multiplyScalar(spd * dt);
                         isMoving = true;
                     }
                 } else {
@@ -2166,7 +2192,7 @@
                     if (keys['KeyA']) move.sub(right);
                     if (keys['KeyD']) move.add(right);
                     isMoving = move.length() > 0;
-                    if (isMoving) move.normalize().multiplyScalar(speed * dt);
+                    if (isMoving) move.normalize().multiplyScalar((isRunning ? RUN : WALK) * dt);
                 }
 
                 if (isMoving) {
@@ -2216,7 +2242,7 @@
                 }
 
                 // ===== ПАРКУР: очки, чекпоинты, падение =====
-                              if (currentMap === 2 && onGround) {
+                if (currentMap === 2 && onGround) {
                     const feet = playerPos.y - EYE;
                     for (let i = pkPlatforms.length - 1; i >= 0; i--) {
                         const p = pkPlatforms[i];
@@ -2251,7 +2277,7 @@
                     }
                 }
 
-                // ===== ВРАГИ =====
+                // ===== ВРАГИ (умнее: не липнут к стенам) =====
                 for (const e of enemies) {
                     if (!e.alive) {
                         e.respawnTimer -= dt;
@@ -2261,9 +2287,12 @@
                             e.mesh.visible = true;
                             const pos = spawnEnemyPos();
                             e.mesh.position.set(pos.x, 1.2, pos.z);
+                            e.lastX = pos.x; e.lastZ = pos.z; e.stuckT = 0;
                         }
                         continue;
                     }
+
+                    if (e.strafeT === undefined) e.strafeT = 0;
 
                     e.dmgCooldown = Math.max(0, e.dmgCooldown - dt);
                     e.hitFlash = Math.max(0, e.hitFlash - dt);
@@ -2289,8 +2318,37 @@
                     const dist = Math.hypot(dx, dz);
 
                     if (dist > 1.3) {
-                        e.mesh.position.x += (dx / dist) * 3.2 * dt;
-                        e.mesh.position.z += (dz / dist) * 3.2 * dt;
+                        const dirX = dx / dist, dirZ = dz / dist;
+                        let stepX, stepZ;
+
+                        if (e.strafeT > 0) {
+                            // обходим препятствие вбок
+                            e.strafeT -= dt;
+                            stepX = dirZ * e.strafeDir;
+                            stepZ = -dirX * e.strafeDir;
+                        } else {
+                            stepX = dirX;
+                            stepZ = dirZ;
+                        }
+
+                        e.mesh.position.x += stepX * 3.2 * dt;
+                        e.mesh.position.z += stepZ * 3.2 * dt;
+
+                        // застрял? считаем время и включаем обход
+                        const moved = Math.hypot(ex0 - e.lastX, ez0 - e.lastZ);
+                        if (moved < 3.2 * dt * 0.25) {
+                            e.stuckT += dt;
+                            if (e.stuckT > 0.35) {
+                                e.strafeT = 0.7;
+                                e.strafeDir = Math.random() < 0.5 ? -1 : 1;
+                                e.stuckT = 0;
+                            }
+                        } else {
+                            e.stuckT = 0;
+                        }
+
+                        e.lastX = e.mesh.position.x;
+                        e.lastZ = e.mesh.position.z;
                         e.mesh.position.y = 1.2 + Math.sin(performance.now() * 0.004 + e.mesh.position.x) * 0.15;
                         e.mesh.material.color.setHex(e.hitFlash > 0 ? 0xffffff : 0xe74c3c);
                         enemyCollide(e);
